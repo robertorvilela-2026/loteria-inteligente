@@ -556,8 +556,8 @@ def main() -> None:
         with p_col2:
             st.markdown("#### Repetições do Concurso Anterior")
             rep_dist = resumo["repeticoes_anterior"]["distribuicao"]
-            if not rep_dist.empty:
-                st.bar_chart(
+               if not rep_dist.empty:
+                st.bar_chart(rep_dist.set_index("repeticoes")["ocorrencias"])
 
     # ------------------------------------------------------------------
     # ABA 3: FECHAMENTOS MATEMÁTICOS (DESDOBRAMENTOS)
