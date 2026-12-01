@@ -556,7 +556,7 @@ def main() -> None:
         with p_col2:
             st.markdown("#### Repetições do Concurso Anterior")
             rep_dist = resumo["repeticoes_anterior"]["distribuicao"]
-               if not rep_dist.empty:
+            if not rep_dist.empty:
                 st.bar_chart(rep_dist.set_index("repeticoes")["ocorrencias"])
 
     # ------------------------------------------------------------------
@@ -750,7 +750,7 @@ def main() -> None:
             type=["json"],
             label_visibility="collapsed",
         )
-                if arquivo_backup is not None:
+        if arquivo_backup is not None:
             try:
                 importados = json.loads(arquivo_backup.read().decode("utf-8"))
                 if isinstance(importados, list):

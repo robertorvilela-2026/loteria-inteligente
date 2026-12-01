@@ -258,3 +258,7 @@ def buscar_resultados_api(
 
         registros.sort(key=lambda r: r["concurso"])
         return registros
+    except (requests.RequestException, ValueError) as exc:
+        raise RuntimeError(
+            f"Não foi possível obter os resultados da loteria '{loteria}' nas APIs públicas."
+        ) from exc
