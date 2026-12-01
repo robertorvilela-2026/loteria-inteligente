@@ -1,0 +1,31 @@
+# Ambientes virtuais
+.venv/
+venv/
+env/
+ENV/
+
+# Cache e bytecode Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# Cache local de dados (regerado automaticamente via API)
+cache/
+
+# Arquivos temporários, logs e ambiente
+*.tmp
+*.temp
+*.log
+*.bak
+*.swp
+*~
+.env
+.env.*
+
+# Sistema operacional e IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
