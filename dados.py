@@ -213,55 +213,63 @@ def _normalizar_registro(item: dict[str, Any]) -> dict[str, Any] | None:
 
 def buscar_resultados_api(
     loteria: str,
-    timeout: int = 30,
-    fallback_ultimos: int = 30,
+    timeout: int = 25,
+    fallback_ultimos: int = 120,
 ) -> list[dict[str, Any]]:
+    import urllib3
+    from concurrent.futures import ThreadPoolExecutor
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     loteria = validar_loteria(loteria)
-    headers = {"User-Agent": "loteria-inteligente/1.0"}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json, text/plain, */*",
+    }
 
+    url_gh = "https://" + "://githubusercontent.com" + f"{loteria}.json"
     try:
-        url = API_HISTORICO_URL.format(loteria=loteria)
-        resp = requests.get(url, headers=headers, timeout=timeout)
-        resp.raise_for_status()
-        payload = resp.json()
-
-        if isinstance(payload, list) and payload:
-            registros = []
-            for item in payload:
-                normalizado = _normalizar_registro(item)
-                if normalizado:
-                    registros.append(normalizado)
-            if registros:
-                registros.sort(key=lambda r: r["concurso"])
-                return registros
-    except (requests.RequestException, ValueError):
+        resp = requests.get(url_gh, headers=headers, timeout=timeout, verify=False)
+        if resp.status_code == 200:
+            payload = resp.json()
+            if isinstance(payload, dict):
+                registros = [
+                    {"concurso": int(k), "data": "", "dezenas": sorted(int(d) for d in v)}
+                    for k, v in payload.items()
+                    if str(k).isdigit() and isinstance(v, list)
+                ]
+                if registros:
+                    registros.sort(key=lambda r: r["concurso"])
+                    return registros
+    except Exception:
         pass
 
-    try:
-        url_ultimo = API_CAIXA_OFICIAL_URL.format(loteria=loteria)
-        resp = requests.get(url_ultimo, headers=headers, timeout=timeout)
-        resp.raise_for_status()
-        ultimo = _normalizar_registro(resp.json())
-        if not ultimo:
-            raise RuntimeError("Resposta inválida da API oficial da Caixa.")
+    url_base = "https://" + "servicebus2.caixa.gov.br/portaldeloterias/api/" + loteria
+    resp = requests.get(url_base, headers=headers, timeout=timeout, verify=False)
+    resp.raise_for_status()
+    ultimo = _normalizar_registro(resp.json())
+    if not ultimo:
+        raise RuntimeError(f"Resposta vazia da Caixa para {loteria}.")
 
-        registros = [ultimo]
-        concurso_atual = ultimo["concurso"]
-        inicio = max(1, concurso_atual - fallback_ultimos + 1)
+    registros = [ultimo]
+    atual = ultimo["concurso"]
+    inicio = max(1, atual - fallback_ultimos + 1)
+    numeros = list(range(atual - 1, inicio - 1, -1))
 
-        for num in range(concurso_atual - 1, inicio - 1, -1):
-            r = requests.get(f"{url_ultimo}/{num}", headers=headers, timeout=timeout)
+    def baixar_um(num: int) -> dict[str, Any] | None:
+        try:
+            r = requests.get(f"{url_base}/{num}", headers=headers, timeout=12, verify=False)
             if r.status_code == 200:
-                norm = _normalizar_registro(r.json())
-                if norm:
-                    registros.append(norm)
+                return _normalizar_registro(r.json())
+        except Exception:
+            return None
+        return None
 
-        registros.sort(key=lambda r: r["concurso"])
-        return registros
-    except (requests.RequestException, ValueError) as exc:
-        raise RuntimeError(
-            f"Não foi possível obter os resultados da loteria '{loteria}' nas APIs públicas."
-        ) from exc
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        for res in pool.map(baixar_um, numeros):
+            if res:
+                registros.append(res)
+
+    registros.sort(key=lambda r: r["concurso"])
+    return registros
 
 
 def caminho_cache(loteria: str, formato: str = "json", cache_dir: Path | None = None) -> Path:
