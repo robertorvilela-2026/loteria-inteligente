@@ -262,3 +262,107 @@ def buscar_resultados_api(
         raise RuntimeError(
             f"Não foi possível obter os resultados da loteria '{loteria}' nas APIs públicas."
         ) from exc
+
+
+def caminho_cache(loteria: str, formato: str = "json", cache_dir: Path | None = None) -> Path:
+    loteria = validar_loteria(loteria)
+    formato = formato.lower().lstrip(".")
+    if formato not in {"json", "csv"}:
+        raise ValueError("Formato de cache deve ser 'json' ou 'csv'.")
+    diretorio = cache_dir or CACHE_DIR
+    return diretorio / f"{loteria}.{formato}"
+
+
+def salvar_cache(
+    registros: list[dict[str, Any]],
+    loteria: str,
+    formato: str = "json",
+    cache_dir: Path | None = None,
+) -> Path:
+    caminho = caminho_cache(loteria, formato=formato, cache_dir=cache_dir)
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    if formato == "json":
+        conteudo = {
+            "loteria": validar_loteria(loteria),
+            "atualizado_em": datetime.now().isoformat(timespec="seconds"),
+            "total_concursos": len(registros),
+            "resultados": registros,
+        }
+        caminho.write_text(json.dumps(conteudo, ensure_ascii=False, indent=2), encoding="utf-8")
+    else:
+        df = pd.DataFrame(registros)
+        df.to_csv(caminho, index=False, encoding="utf-8")
+    return caminho
+
+
+def ler_cache(
+    loteria: str,
+    formato: str = "json",
+    cache_dir: Path | None = None,
+) -> list[dict[str, Any]] | None:
+    caminho = caminho_cache(loteria, formato=formato, cache_dir=cache_dir)
+    if not caminho.exists():
+        return None
+    if formato == "json":
+        conteudo = json.loads(caminho.read_text(encoding="utf-8"))
+        if isinstance(conteudo, dict) and "resultados" in conteudo:
+            return conteudo["resultados"]
+        if isinstance(conteudo, list):
+            return conteudo
+        return None
+    df = pd.read_csv(caminho)
+    registros: list[dict[str, Any]] = []
+    for _, row in df.iterrows():
+        dezenas = row["dezenas"]
+        if isinstance(dezenas, str):
+            dezenas = ast.literal_eval(dezenas)
+        registros.append(
+            {
+                "concurso": int(row["concurso"]),
+                "data": str(row["data"]),
+                "dezenas": [int(d) for d in dezenas],
+            }
+        )
+    return registros
+
+
+def obter_info_cache(
+    loteria: str,
+    formato: str = "json",
+    cache_dir: Path | None = None,
+) -> dict[str, Any]:
+    caminho = caminho_cache(loteria, formato=formato, cache_dir=cache_dir)
+    if not caminho.exists():
+        return {"existe": False, "caminho": str(caminho)}
+    modificado_em = datetime.fromtimestamp(caminho.stat().st_mtime).strftime("%d/%m/%Y %H:%M:%S")
+    info: dict[str, Any] = {
+        "existe": True,
+        "caminho": str(caminho),
+        "modificado_em": modificado_em,
+        "tamanho_kb": round(caminho.stat().st_size / 1024, 2),
+    }
+    if formato == "json":
+        try:
+            conteudo = json.loads(caminho.read_text(encoding="utf-8"))
+            if isinstance(conteudo, dict):
+                info["atualizado_em"] = conteudo.get("atualizado_em", modificado_em)
+                info["total_concursos"] = conteudo.get("total_concursos")
+        except (ValueError, OSError):
+            pass
+    return info
+
+
+def carregar_dados(
+    loteria: str,
+    atualizar: bool = False,
+    formato_cache: str = "json",
+    cache_dir: Path | None = None,
+) -> pd.DataFrame:
+    loteria = validar_loteria(loteria)
+    registros = None if atualizar else ler_cache(loteria, formato=formato_cache, cache_dir=cache_dir)
+    if not registros:
+        registros = buscar_resultados_api(loteria)
+        salvar_cache(registros, loteria, formato=formato_cache, cache_dir=cache_dir)
+    df = pd.DataFrame(registros)
+    df = df.sort_values("concurso", ascending=True).reset_index(drop=True)
+    return df
