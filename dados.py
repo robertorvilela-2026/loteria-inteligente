@@ -223,7 +223,7 @@ def buscar_resultados_api(
     headers = {"User-Agent": "Mozilla/5.0"}
 
     # 1. Fonte aberta sem bloqueio geografico (GitHub)
-    mapa_gh = {"megasena": "mega-sena", "lotofacil": "lotofacil", "quina": "quina"}
+    mapa_gh = {"megasena": "mega-sena", "lotofacil": "lotof%C3%A1cil", "quina": "quina"}
     urls = [
         f"https://raw{p}githubusercontent{p}com/guilhermeasn/loteria{p}json/main/data/{mapa_gh[loteria]}{p}json",
         f"https://raw{p}githubusercontent{p}com/guilhermeasn/loteria{p}json/main/data/{loteria}{p}json",
