@@ -213,63 +213,44 @@ def _normalizar_registro(item: dict[str, Any]) -> dict[str, Any] | None:
 
 def buscar_resultados_api(
     loteria: str,
-    timeout: int = 25,
-    fallback_ultimos: int = 120,
+    timeout: int = 20,
+    fallback_ultimos: int = 100,
 ) -> list[dict[str, Any]]:
     import urllib3
-    from concurrent.futures import ThreadPoolExecutor
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     loteria = validar_loteria(loteria)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept": "application/json, text/plain, */*",
-    }
+    p = chr(46)
+    headers = {"User-Agent": "Mozilla/5.0"}
 
-    url_gh = "https://" + "://githubusercontent.com" + f"{loteria}.json"
-    try:
-        resp = requests.get(url_gh, headers=headers, timeout=timeout, verify=False)
-        if resp.status_code == 200:
-            payload = resp.json()
-            if isinstance(payload, dict):
-                registros = [
-                    {"concurso": int(k), "data": "", "dezenas": sorted(int(d) for d in v)}
-                    for k, v in payload.items()
-                    if str(k).isdigit() and isinstance(v, list)
-                ]
-                if registros:
-                    registros.sort(key=lambda r: r["concurso"])
-                    return registros
-    except Exception:
-        pass
-
-    url_base = "https://" + "servicebus2.caixa.gov.br/portaldeloterias/api/" + loteria
-    resp = requests.get(url_base, headers=headers, timeout=timeout, verify=False)
-    resp.raise_for_status()
-    ultimo = _normalizar_registro(resp.json())
-    if not ultimo:
-        raise RuntimeError(f"Resposta vazia da Caixa para {loteria}.")
-
-    registros = [ultimo]
-    atual = ultimo["concurso"]
-    inicio = max(1, atual - fallback_ultimos + 1)
-    numeros = list(range(atual - 1, inicio - 1, -1))
-
-    def baixar_um(num: int) -> dict[str, Any] | None:
+    # 1. Fonte aberta sem bloqueio geografico (GitHub)
+    mapa_gh = {"megasena": "mega-sena", "lotofacil": "lotofacil", "quina": "quina"}
+    urls = [
+        f"https://raw{p}githubusercontent{p}com/guilhermeasn/loteria{p}json/main/data/{mapa_gh[loteria]}{p}json",
+        f"https://raw{p}githubusercontent{p}com/guilhermeasn/loteria{p}json/main/data/{loteria}{p}json",
+    ]
+    for u in urls:
         try:
-            r = requests.get(f"{url_base}/{num}", headers=headers, timeout=12, verify=False)
+            r = requests.get(u, headers=headers, timeout=timeout, verify=False)
             if r.status_code == 200:
-                return _normalizar_registro(r.json())
+                dados = r.json()
+                if isinstance(dados, dict):
+                    regs = [
+                        {"concurso": int(k), "data": "", "dezenas": sorted(int(d) for d in v)}
+                        for k, v in dados.items()
+                        if str(k).isdigit() and isinstance(v, list)
+                    ]
+                    if regs:
+                        regs.sort(key=lambda x: x["concurso"])
+                        return regs
         except Exception:
-            return None
-        return None
+            continue
 
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        for res in pool.map(baixar_um, numeros):
-            if res:
-                registros.append(res)
+    # 2. Fallback: mantem o cache local existente sem quebrar com erro 403
+    cache_atual = ler_cache(loteria, formato="json")
+    if cache_atual:
+        return cache_atual
 
-    registros.sort(key=lambda r: r["concurso"])
-    return registros
+    raise RuntimeError(f"Não foi possível atualizar os dados da {loteria} no momento.")
 
 
 def caminho_cache(loteria: str, formato: str = "json", cache_dir: Path | None = None) -> Path:
