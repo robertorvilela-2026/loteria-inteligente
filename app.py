@@ -535,7 +535,7 @@ def main() -> None:
             st.markdown("#### ⏳ Top 15 Mais Atrasados (Concursos sem sair)")
             top_atrasados = atraso_df.head(15).copy()
             top_atrasados["Dezena"] = top_atrasados["dezena"].apply(lambda d: f"{int(d):02d}")
-                        st.bar_chart(
+            st.bar_chart(
                 top_atrasados.set_index("Dezena")["atraso"],
                 color="#ea580c",
             )
@@ -557,7 +557,7 @@ def main() -> None:
             st.markdown("#### Repetições do Concurso Anterior")
             rep_dist = resumo["repeticoes_anterior"]["distribuicao"]
             if not rep_dist.empty:
-                st.bar_chart(rep_dist.set_index("repeticoes")["ocorrencias"])
+            st.bar_chart(
 
     # ------------------------------------------------------------------
     # ABA 3: FECHAMENTOS MATEMÁTICOS (DESDOBRAMENTOS)
