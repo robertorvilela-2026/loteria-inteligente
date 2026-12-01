@@ -1,6 +1,10 @@
-"""Aplicação web Streamlit para análise estatística, geração filtrada, fechamentos e conferência."""
+"""Aplicação web Streamlit para análise estatística, geração, fechamentos, conferência e bolões."""
 
 from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -11,6 +15,7 @@ from dados import (
     calcular_custo_total,
     carregar_dados,
     formatar_brl,
+    obter_detalhes_ultimo_concurso,
     obter_info_cache,
 )
 from estatistica import (
@@ -29,6 +34,9 @@ from gerador import (
     interpretar_jogos_texto,
     obter_filtros_historicos,
 )
+
+BOLOES_FILE = Path(__file__).resolve().parent / "boloes.json"
+LINK_OFICIAL_CAIXA = "https://caixa.gov.br"
 
 st.set_page_config(
     page_title="Loteria Inteligente",
@@ -53,6 +61,13 @@ st.markdown(
         border-radius: 10px;
         border: 1px solid rgba(128, 128, 128, 0.25);
         margin-bottom: 10px;
+    }
+    .sorteio-banner {
+        padding: 14px 18px;
+        border-radius: 12px;
+        border: 1px solid rgba(128, 128, 128, 0.28);
+        background-color: rgba(128, 128, 128, 0.05);
+        margin-bottom: 14px;
     }
     .volante-box {
         padding: 12px;
@@ -92,6 +107,34 @@ def carregar_dados_com_cache(loteria: str, formato_cache: str = "json") -> pd.Da
     return carregar_dados(loteria=loteria, atualizar=False, formato_cache=formato_cache)
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def carregar_detalhes_sorteio_cache(loteria: str, data_ultimo: str) -> dict:
+    return obter_detalhes_ultimo_concurso(loteria, data_ultimo)
+
+
+def carregar_boloes() -> list[dict]:
+    if "boloes_lista" in st.session_state:
+        return st.session_state["boloes_lista"]
+    if BOLOES_FILE.exists():
+        try:
+            dados = json.loads(BOLOES_FILE.read_text(encoding="utf-8"))
+            if isinstance(dados, list):
+                st.session_state["boloes_lista"] = dados
+                return dados
+        except (ValueError, OSError):
+            pass
+    st.session_state["boloes_lista"] = []
+    return []
+
+
+def salvar_boloes(lista: list[dict]) -> None:
+    st.session_state["boloes_lista"] = lista
+    try:
+        BOLOES_FILE.write_text(json.dumps(lista, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def formatar_dezenas(dezenas: list[int]) -> str:
     return " - ".join(f"{d:02d}" for d in dezenas)
 
@@ -110,7 +153,6 @@ def renderizar_volante_html(
     titulo: str,
     rodape: str = "",
 ) -> str:
-    """Renderiza um volante visual em grade oficial (6x10, 5x5 ou 8x10)."""
     cfg = LOTERIAS_CONFIG[loteria]
     colunas = cfg["volante_colunas"]
     max_n = cfg["max_numero"]
@@ -169,7 +211,7 @@ def main() -> None:
     st.title("🍀 Loteria Inteligente")
     st.caption(
         "Análise estatística histórica, gerador com filtros da curva normal, fechamentos "
-        "matemáticos e conferidor oficial para Mega-Sena, Lotofácil e Quina."
+        "matemáticos, conferidor e gestão de bolões para Mega-Sena, Lotofácil e Quina."
     )
 
     with st.sidebar:
@@ -186,6 +228,7 @@ def main() -> None:
                 try:
                     carregar_dados(loteria=loteria, atualizar=True, formato_cache="json")
                     carregar_dados_com_cache.clear()
+                    carregar_detalhes_sorteio_cache.clear()
                     st.success("Dados atualizados e salvos no cache local!")
                 except Exception as exc:
                     st.error(f"Erro ao atualizar dados: {exc}")
@@ -231,6 +274,7 @@ def main() -> None:
 
     resumo = resumo_estatistico(df, loteria)
     ultimo_oficial = df_completo.iloc[-1]
+    detalhes_sorteio = carregar_detalhes_sorteio_cache(loteria, str(ultimo_oficial["data"]))
 
     # Indicadores principais
     c1, c2, c3, c4 = st.columns(4)
@@ -242,17 +286,19 @@ def main() -> None:
         f"{resumo['repeticoes_anterior']['media']:.2f}",
     )
 
-    st.markdown(
-        f"**Último sorteio ({cfg['nome']} #{int(ultimo_oficial['concurso'])} — {ultimo_oficial['data']}):**<br/>"
-        f"{renderizar_bolinhas(list(ultimo_oficial['dezenas']), loteria)}",
-        unsafe_allow_html=True,
-    )
-    st.write("")
+    # Painel completo do último sorteio, próximo concurso, prazo e link oficial
+    num_prox = detalhes_sorteio.get("proximo_concurso") or (int(ultimo_oficial["concurso"]) + 1)
+    data_prox = detalhes_sorteio.get("data_proximo_sorteio", "A definir")
+    prazo_aposta = detalhes_sorteio.get("prazo_aposta", cfg["prazo_aposta"])
+    acumulou = detalhes_sorteio.get("acumulou")
+    ganhadores = detalhes_sorteio.get("ganhadores_principal")
+    premio_princ = detalhes_sorteio.get("premio_principal")
+    estimado_prox = detalhes_sorteio.get("valor_estimado_proximo")
 
-    aba_gerador, aba_graficos, aba_fechamentos, aba_conferidor = st.tabs(
-        ["🎯 Gerador de Jogos", "📊 Quentes & Atrasados", "🧮 Fechamentos", "✅ Conferidor"]
-    )
-
+    if acumulou is True or ganhadores == 0:
+        status_resultado = "🔥 **ACUMULOU!** Nenhum acertador na faixa principal."
+    elif ganhadores is not None and ganhadores > 0:
+        val_txt = f" ({formatar_brl(float(premio_princ))} cada)" if premio_princ else ""
     # ------------------------------------------------------------------
     # ABA 1: GERADOR DE JOGOS + CUSTO + FILTROS + VOLANTE VISUAL + EXPORTAÇÃO
     # ------------------------------------------------------------------
@@ -285,7 +331,6 @@ def main() -> None:
             )
         )
 
-        # Custo oficial dinâmico ANTES da geração
         custo_prev = calcular_custo_total(loteria, qtd_jogos, qtd_dezenas)
         cp1, cp2, cp3 = st.columns(3)
         cp1.metric(
@@ -449,28 +494,19 @@ def main() -> None:
                 for idx, jogo in enumerate(jogos_salvos, start=1):
                     pares = sum(1 for n in jogo if n % 2 == 0)
                     impares = len(jogo) - pares
-                    qtd_primos = contar_primos(jogo)
-                    maior_seq = maior_sequencia_consecutiva(jogo)
-                    historico = conferir_jogo(jogo, df_completo, loteria)
-                    premios_txt = " | ".join(
-                        f"{faixa} pts: {qtd}x"
-                        for faixa, qtd in historico["premiacoes_historicas"].items()
-                    )
                     st.markdown(
                         f'<div class="jogo-card">'
-                        f"<strong>Jogo {idx:02d}</strong><br/>"
-                        f"{renderizar_bolinhas(jogo, loteria)}<br/>"
+                        f"<strong>Jogo {idx:02d}:</strong> {renderizar_bolinhas(jogo, loteria)}<br/>"
                         f"<small>Soma: <b>{sum(jogo)}</b> &bull; "
                         f"Pares/Ímpares: <b>{pares}P / {impares}I</b> &bull; "
-                        f"Primos: <b>{qtd_primos}</b> &bull; "
-                        f"Sequência máx.: <b>{maior_seq}</b> &bull; "
-                        f"Histórico: {premios_txt}</small>"
+                        f"Primos: <b>{contar_primos(jogo)}</b> &bull; "
+                        f"Seq. máx.: <b>{maior_sequencia_consecutiva(jogo)}</b></small>"
                         f"</div>",
                         unsafe_allow_html=True,
                     )
 
     # ------------------------------------------------------------------
-    # ABA 2: GRÁFICOS QUENTES & ATRASADOS
+    # ABA 2: GRÁFICOS (QUENTES & ATRASADOS)
     # ------------------------------------------------------------------
     with aba_graficos:
         st.subheader(f"Números Mais Quentes e Mais Atrasados — {cfg['nome']}")
@@ -499,7 +535,7 @@ def main() -> None:
             st.markdown("#### ⏳ Top 15 Mais Atrasados (Concursos sem sair)")
             top_atrasados = atraso_df.head(15).copy()
             top_atrasados["Dezena"] = top_atrasados["dezena"].apply(lambda d: f"{int(d):02d}")
-            st.bar_chart(
+                        st.bar_chart(
                 top_atrasados.set_index("Dezena")["atraso"],
                 color="#ea580c",
             )
@@ -534,7 +570,6 @@ def main() -> None:
             "simples necessária para cobrir 100% das combinações da garantia escolhida."
         )
 
-        # Sugestão padrão baseada nas dezenas mais quentes
         qtd_sugerida = 17 if loteria == "lotofacil" else 9
         top_quentes_sug = sorted(int(d) for d in resumo["frequencia"].head(qtd_sugerida)["dezena"])
         chave_pool = f"pool_fechamento_{loteria}"
@@ -660,53 +695,250 @@ def main() -> None:
                     formatar_dezenas(j) for j in jogos_gerados_atual
                 )
 
-        if loteria == "megasena":
-            placeholder_ex = "03 - 15 - 24 - 36 - 44 - 58\n07 - 12 - 29 - 33 - 41 - 55"
-        elif loteria == "quina":
-            placeholder_ex = "02 - 18 - 33 - 54 - 76\n05 - 21 - 40 - 63 - 79"
-        else:
-            placeholder_ex = "01 - 02 - 04 - 06 - 08 - 10 - 12 - 14 - 15 - 17 - 19 - 20 - 22 - 24 - 25"
-
         texto_jogos = st.text_area(
-            "Cole seus jogos abaixo (um jogo por linha, separados por espaço, vírgula ou hífen):",
-            height=180,
-            placeholder=placeholder_ex,
+            "Cole seus jogos abaixo (um jogo por linha, separados por espaço, traço ou vírgula):",
+            height=150,
             key=chave_texto_conf,
+            placeholder="Ex:\n04 12 23 35 48 59\n02 - 11 - 19 - 28 - 41 - 55",
         )
 
-        if st.button("🔍 Conferir no Último Concurso", type="primary"):
-            jogos_colados = interpretar_jogos_texto(texto_jogos, loteria)
-            if not jogos_colados:
-                st.warning(
-                    f"Nenhum jogo válido encontrado. Informe ao menos {cfg['dezenas_min']} "
-                    f"dezenas válidas (entre {cfg['min_numero']} e {cfg['max_numero']}) por linha."
-                )
+        if st.button("✅ Conferir Jogos", type="primary"):
+            jogos_para_conferir = interpretar_jogos_texto(texto_jogos, loteria)
+            if not jogos_para_conferir:
+                st.warning("Nenhum jogo válido identificado. Verifique a quantidade de dezenas.")
             else:
-                resultados = []
-                for idx, jogo in enumerate(jogos_colados, start=1):
-                    conf = conferir_no_concurso(jogo, dezenas_ultimo, loteria)
-                    resultados.append(
+                resultados_conf = conferir_no_concurso(
+                    jogos=jogos_para_conferir,
+                    dezenas_sorteadas=dezenas_ultimo,
+                    loteria=loteria,
+                )
+                linhas_res = []
+                for item in resultados_conf:
+                    linhas_res.append(
                         {
-                            "Jogo": f"Jogo {idx:02d}",
-                            "Suas Dezenas": formatar_dezenas(jogo),
-                            "Acertos": conf["acertos"],
-                            "Dezenas Acertadas": formatar_dezenas(conf["dezenas_acertadas"]) or "-",
-                            "Status": conf["status"],
-                            "_premiado": conf["premiado"],
+                            "Jogo": f"Jogo {item['jogo_numero']:02d}",
+                            "Dezenas": formatar_dezenas(item["dezenas"]),
+                            "Acertos": item["quantidade_acertos"],
+                            "Números Acertados": formatar_dezenas(item["acertos"]) or "-",
+                            "Status": f"🏆 {item['faixa']}" if item["premiado"] else "Não premiado",
                         }
                     )
+                st.dataframe(pd.DataFrame(linhas_res), width="stretch", hide_index=True)
 
-                res_df = pd.DataFrame(resultados)
-                m1, m2, m3 = st.columns(3)
-                m1.metric("Jogos conferidos", len(res_df))
-                m2.metric("Maior pontuação", int(res_df["Acertos"].max()))
-                m3.metric("Jogos premiados", int(res_df["_premiado"].sum()))
+    # ------------------------------------------------------------------
+    # ABA 5: GESTÃO DE BOLÕES (HISTÓRICO, RATEIO E ESTATÍSTICAS)
+    # ------------------------------------------------------------------
+    with aba_boloes:
+        st.subheader("🤝 Gestão de Bolões, Rateio e Estatísticas")
+        st.caption(
+            "Cadastre seus bolões, acompanhe pagamentos por cota, confira os resultados "
+            "automaticamente e exporte o backup em JSON para não perder seus registros na nuvem."
+        )
 
-                st.dataframe(
-                    res_df.drop(columns=["_premiado"]),
-                    width="stretch",
-                    hide_index=True,
+        boloes = carregar_boloes()
+
+        bk1, bk2 = st.columns([1, 2])
+        bk1.download_button(
+            label="📥 Exportar Backup (.JSON)",
+            data=json.dumps(boloes, ensure_ascii=False, indent=2),
+            file_name=f"backup_boloes_{datetime.now().strftime('%Y%m%d')}.json",
+            mime="application/json",
+            width="stretch",
+        )
+        arquivo_backup = bk2.file_uploader(
+            "Restaurar Backup (.JSON)",
+            type=["json"],
+            label_visibility="collapsed",
+        )
+                if arquivo_backup is not None:
+            try:
+                importados = json.loads(arquivo_backup.read().decode("utf-8"))
+                if isinstance(importados, list):
+                    salvar_boloes(importados)
+                    st.success(f"{len(importados)} bolão(ões) restaurado(s) com sucesso!")
+                    st.rerun()
+            except Exception as exc:
+                st.error(f"Arquivo de backup inválido: {exc}")
+
+        st.divider()
+
+        if boloes:
+            total_investido = sum(
+                b["valor_cota"] * len([p for p in b["participantes"] if p.get("pago")])
+                for b in boloes
+            )
+            total_ganho = sum(float(b.get("premio_ganho", 0.0)) for b in boloes)
+            lucro_liquido = round(total_ganho - total_investido, 2)
+            roi = round((lucro_liquido / total_investido) * 100, 1) if total_investido > 0 else 0.0
+
+            sb1, sb2, sb3, sb4 = st.columns(4)
+            sb1.metric("Bolões registrados", len(boloes))
+            sb2.metric("Total arrecadado (cotas pagas)", formatar_brl(total_investido))
+            sb3.metric("Total ganho em prêmios", formatar_brl(total_ganho))
+            sb4.metric("Lucro / Prejuízo líquido", formatar_brl(lucro_liquido), delta=f"{roi}% ROI")
+            st.divider()
+
+        with st.expander("➕ Cadastrar Novo Bolão", expanded=not bool(boloes)):
+            bc1, bc2, bc3, bc4 = st.columns([2, 1, 1, 1])
+            nome_bolao = bc1.text_input("Nome do Bolão", placeholder="Ex: Bolão da Firma")
+            lot_bolao = bc2.selectbox(
+                "Modalidade",
+                options=list(LOTERIAS_CONFIG.keys()),
+                format_func=lambda k: LOTERIAS_CONFIG[k]["nome"],
+                key="bolao_lot_select",
+            )
+            concurso_bolao = int(
+                bc3.number_input(
+                    "Concurso alvo",
+                    min_value=1,
+                    value=int(ultimo_oficial["concurso"]) + 1,
+                    step=1,
                 )
+            )
+            valor_cota = float(
+                bc4.number_input("Valor da cota (R$)", min_value=1.0, value=25.0, step=5.0)
+            )
+
+            col_p, col_j = st.columns(2)
+            participantes_txt = col_p.text_area(
+                "Participantes (um por linha — use * no final para marcar como PAGO):",
+                height=130,
+                placeholder="Roberto *\nAdriana *\nJoão (pendente)\nMaria *",
+            )
+
+            chave_jogos_bolao = "jogos_novo_bolao_txt"
+            if st.session_state.get(f"jogos_gerados_{lot_bolao}"):
+                if col_j.button("📋 Importar jogos do Gerador"):
+                    st.session_state[chave_jogos_bolao] = "\n".join(
+                        formatar_dezenas(j) for j in st.session_state[f"jogos_gerados_{lot_bolao}"]
+                    )
+
+            jogos_bolao_txt = col_j.text_area(
+                "Jogos apostados no bolão (um por linha):",
+                height=130,
+                key=chave_jogos_bolao,
+                placeholder="03 14 22 38 45 59\n05 11 27 33 49 60",
+            )
+
+            if st.button("💾 Salvar Bolão", type="primary"):
+                jogos_validos = interpretar_jogos_texto(jogos_bolao_txt, lot_bolao)
+                linhas_part = [p.strip() for p in participantes_txt.splitlines() if p.strip()]
+                if not nome_bolao.strip():
+                    st.error("Informe um nome para o bolão.")
+                elif not linhas_part:
+                    st.error("Adicione pelo menos um participante.")
+                elif not jogos_validos:
+                    st.error("Adicione pelo menos um jogo válido para a modalidade escolhida.")
+                else:
+                    participantes_obj = []
+                    for linha in linhas_part:
+                        pago = linha.endswith("*") or "(pago)" in linha.lower()
+                        nome_limpo = linha.rstrip("*").replace("(pago)", "").replace("(pendente)", "").strip()
+                        participantes_obj.append({"nome": nome_limpo, "pago": pago})
+
+                    novo_bolao = {
+                        "id": datetime.now().strftime("%Y%m%d%H%M%S"),
+                        "nome": nome_bolao.strip(),
+                        "loteria": lot_bolao,
+                        "concurso": concurso_bolao,
+                        "valor_cota": valor_cota,
+                        "participantes": participantes_obj,
+                        "jogos": jogos_validos,
+                        "premio_ganho": 0.0,
+                        "criado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                    }
+                    boloes.insert(0, novo_bolao)
+                    salvar_boloes(boloes)
+                    st.success(f"Bolão '{nome_bolao}' cadastrado com {len(jogos_validos)} jogo(s)!")
+                    st.rerun()
+
+        if boloes:
+            st.markdown("### 📋 Histórico e Rateio dos Bolões")
+            for idx_b, bolao in enumerate(boloes):
+                lot_b = bolao["loteria"]
+                cfg_b = LOTERIAS_CONFIG[lot_b]
+                pagantes = [p for p in bolao["participantes"] if p.get("pago")]
+                arrecadado = round(bolao["valor_cota"] * len(pagantes), 2)
+                premio_b = float(bolao.get("premio_ganho", 0.0))
+                rateio_cota = round(premio_b / len(pagantes), 2) if pagantes else 0.0
+
+                titulo_exp = (
+                    f"{cfg_b['nome']} — {bolao['nome']} (Concurso #{bolao['concurso']}) | "
+                    f"{len(pagantes)}/{len(bolao['participantes'])} pagos | "
+                    f"Prêmio: {formatar_brl(premio_b)}"
+                )
+                with st.expander(titulo_exp, expanded=(idx_b == 0)):
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("Arrecadado", formatar_brl(arrecadado))
+                    m2.metric("Prêmio total", formatar_brl(premio_b))
+                    m3.metric("Rateio por cota paga", formatar_brl(rateio_cota))
+                    m4.metric("Qtd. de volantes", len(bolao["jogos"]))
+
+                    up1, up2 = st.columns([2, 1])
+                    novo_premio = up1.number_input(
+                        "Atualizar prêmio total ganho (R$)",
+                        min_value=0.0,
+                        value=premio_b,
+                        step=10.0,
+                        key=f"premio_input_{bolao['id']}",
+                    )
+                    if up2.button("💾 Atualizar Prêmio", key=f"btn_premio_{bolao['id']}"):
+                        boloes[idx_b]["premio_ganho"] = float(novo_premio)
+                        salvar_boloes(boloes)
+                        st.rerun()
+
+                    st.markdown("**Participantes e Status das Cotas:**")
+                    df_part = pd.DataFrame(
+                        [
+                            {
+                                "Participante": p["nome"],
+                                "Status": "✅ Pago" if p.get("pago") else "⏳ Pendente",
+                                "Cota": formatar_brl(bolao["valor_cota"]),
+                                "A Receber (Rateio)": formatar_brl(rateio_cota) if p.get("pago") else "R$ 0,00",
+                            }
+                            for p in bolao["participantes"]
+                        ]
+                    )
+                    st.dataframe(df_part, width="stretch", hide_index=True)
+
+                    try:
+                        df_lot_b = carregar_dados_com_cache(lot_b, formato_cache="json")
+                        linha_conc = df_lot_b[df_lot_b["concurso"] == int(bolao["concurso"])]
+                    except Exception:
+                        linha_conc = pd.DataFrame()
+
+                    if not linha_conc.empty:
+                        dezenas_sort_b = list(linha_conc.iloc[0]["dezenas"])
+                        st.success(
+                            f"Resultado Oficial #{bolao['concurso']}: `{formatar_dezenas(dezenas_sort_b)}`"
+                        )
+                        res_b = conferir_no_concurso(
+                            jogos=bolao["jogos"],
+                            dezenas_sorteadas=dezenas_sort_b,
+                            loteria=lot_b,
+                        )
+                        df_res_b = pd.DataFrame(
+                            [
+                                {
+                                    "Volante": f"Jogo {r['jogo_numero']:02d}",
+                                    "Dezenas": formatar_dezenas(r["dezenas"]),
+                                    "Acertos": r["quantidade_acertos"],
+                                    "Status": f"🏆 {r['faixa']}" if r["premiado"] else "Não premiado",
+                                }
+                                for r in res_b
+                            ]
+                        )
+                        st.dataframe(df_res_b, width="stretch", hide_index=True)
+                    else:
+                        st.info(
+                            f"Concurso #{bolao['concurso']} ainda não foi sorteado ou não está no cache. "
+                            f"Clique em 'Atualizar dados da API' no menu lateral após o sorteio."
+                        )
+
+                    if st.button("🗑️ Excluir este bolão", key=f"del_bolao_{bolao['id']}"):
+                        boloes.pop(idx_b)
+                        salvar_boloes(boloes)
+                        st.rerun()
 
 
 if __name__ == "__main__":

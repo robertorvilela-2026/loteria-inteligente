@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +15,8 @@ import requests
 BASE_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BASE_DIR / "cache"
 
-API_HISTORICO_URL = "https://loteriascaixa-api.herokuapp.com/api/{loteria}"
-API_CAIXA_OFICIAL_URL = "https://servicebus2.caixa.gov.br/portaldeloterias/api/{loteria}"
+API_HISTORICO_URL = "https://herokuapp.com{loteria}"
+API_CAIXA_OFICIAL_URL = "https://caixa.gov.br{loteria}"
 
 LOTERIAS_CONFIG: dict[str, dict[str, Any]] = {
     "megasena": {
@@ -31,6 +31,8 @@ LOTERIAS_CONFIG: dict[str, dict[str, Any]] = {
         "volante_linhas": 6,
         "volante_colunas": 10,
         "cor_primaria": "#16a34a",
+        "dias_sorteio": [1, 3, 5],  # Terça, Quinta, Sábado
+        "prazo_aposta": "19h00 (horário de Brasília)",
     },
     "lotofacil": {
         "nome": "Lotofácil",
@@ -44,6 +46,8 @@ LOTERIAS_CONFIG: dict[str, dict[str, Any]] = {
         "volante_linhas": 5,
         "volante_colunas": 5,
         "cor_primaria": "#9333ea",
+        "dias_sorteio": [0, 1, 2, 3, 4, 5],  # Segunda a Sábado
+        "prazo_aposta": "19h00 (horário de Brasília)",
     },
     "quina": {
         "nome": "Quina",
@@ -57,10 +61,11 @@ LOTERIAS_CONFIG: dict[str, dict[str, Any]] = {
         "volante_linhas": 8,
         "volante_colunas": 10,
         "cor_primaria": "#2563eb",
+        "dias_sorteio": [0, 1, 2, 3, 4, 5],  # Segunda a Sábado
+        "prazo_aposta": "19h00 (horário de Brasília)",
     },
 }
 
-# Tabela oficial de valores de apostas simples e múltiplas da Caixa (reajuste vigente)
 TABELA_PRECOS_CAIXA: dict[str, dict[int, float]] = {
     lot: {
         k: round(math.comb(k, cfg["dezenas_padrao"]) * cfg["preco_aposta_simples"], 2)
@@ -71,7 +76,6 @@ TABELA_PRECOS_CAIXA: dict[str, dict[int, float]] = {
 
 
 def obter_preco_aposta(loteria: str, quantidade_dezenas: int) -> float:
-    """Retorna o valor oficial da Caixa (em R$) para uma aposta com N dezenas."""
     loteria = validar_loteria(loteria)
     tabela = TABELA_PRECOS_CAIXA[loteria]
     if quantidade_dezenas not in tabela:
@@ -88,7 +92,6 @@ def calcular_custo_total(
     quantidade_jogos: int,
     quantidade_dezenas: int | None = None,
 ) -> dict[str, float]:
-    """Calcula valor unitário e custo total (R$) para um conjunto de apostas."""
     loteria = validar_loteria(loteria)
     cfg = LOTERIAS_CONFIG[loteria]
     k = quantidade_dezenas if quantidade_dezenas is not None else cfg["dezenas_padrao"]
@@ -102,13 +105,11 @@ def calcular_custo_total(
 
 
 def formatar_brl(valor: float) -> str:
-    """Formata um valor numérico no padrão monetário brasileiro (R$ 1.234,50)."""
     texto = f"{valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return f"R$ {texto}"
 
 
 def validar_loteria(loteria: str) -> str:
-    """Valida e normaliza o identificador da loteria."""
     chave = loteria.strip().lower().replace("-", "").replace(" ", "")
     if chave not in LOTERIAS_CONFIG:
         opcoes = ", ".join(LOTERIAS_CONFIG.keys())
@@ -116,8 +117,85 @@ def validar_loteria(loteria: str) -> str:
     return chave
 
 
+def _calcular_proxima_data_sorteio(data_ultimo_str: str, dias_sorteio: list[int]) -> str:
+    """Calcula a próxima data provável de sorteio com base no calendário semanal da Caixa."""
+    dias_semana = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"]
+    try:
+        dt_base = datetime.strptime(data_ultimo_str.strip(), "%d/%m/%Y")
+    except ValueError:
+        dt_base = datetime.now()
+
+    for deslocamento in range(1, 8):
+        candidato = dt_base + timedelta(days=deslocamento)
+        if candidato.weekday() in dias_sorteio:
+            nome_dia = dias_semana[candidato.weekday()]
+            return f"{candidato.strftime('%d/%m/%Y')} ({nome_dia}-feira)"
+    return "A definir pela Caixa"
+
+
+def obter_detalhes_ultimo_concurso(loteria: str, data_ultimo_str: str = "") -> dict[str, Any]:
+    """Consulta os detalhes completos do último concurso (acumulação, ganhadores e próximo sorteio)."""
+    loteria = validar_loteria(loteria)
+    cfg = LOTERIAS_CONFIG[loteria]
+    headers = {"User-Agent": "loteria-inteligente/1.0"}
+
+    detalhes: dict[str, Any] = {
+        "acumulou": None,
+        "ganhadores_principal": None,
+        "premio_principal": None,
+        "proximo_concurso": None,
+        "data_proximo_sorteio": _calcular_proxima_data_sorteio(data_ultimo_str, cfg["dias_sorteio"]),
+        "valor_estimado_proximo": None,
+        "prazo_aposta": cfg["prazo_aposta"],
+    }
+
+    # 1. Tenta API pública /latest
+    try:
+        resp = requests.get(f"{API_HISTORICO_URL.format(loteria=loteria)}/latest", headers=headers, timeout=10)
+        if resp.status_code == 200:
+            payload = resp.json()
+            if isinstance(payload, dict) and payload.get("concurso"):
+                detalhes["acumulou"] = bool(payload.get("acumulou", False))
+                premiacoes = payload.get("premiacoes") or []
+                if premiacoes and isinstance(premiacoes, list):
+                    faixa1 = premiacoes[0]
+                    detalhes["ganhadores_principal"] = faixa1.get("ganhadores", 0)
+                    detalhes["premio_principal"] = faixa1.get("valorPremio", 0.0)
+                if payload.get("proximoConcurso"):
+                    detalhes["proximo_concurso"] = payload.get("proximoConcurso")
+                if payload.get("dataProximoConcurso"):
+                    detalhes["data_proximo_sorteio"] = payload.get("dataProximoConcurso")
+                if payload.get("valorEstimadoProximoConcurso"):
+                    detalhes["valor_estimado_proximo"] = float(payload["valorEstimadoProximoConcurso"])
+                return detalhes
+    except (requests.RequestException, ValueError, TypeError):
+        pass
+
+    # 2. Fallback: API oficial da Caixa
+    try:
+        resp = requests.get(API_CAIXA_OFICIAL_URL.format(loteria=loteria), headers=headers, timeout=10)
+        if resp.status_code == 200:
+            payload = resp.json()
+            if isinstance(payload, dict) and payload.get("numero"):
+                detalhes["acumulou"] = bool(payload.get("acumulado", False))
+                rateio = payload.get("listaRateioPremio") or []
+                if rateio and isinstance(rateio, list):
+                    faixa1 = rateio[0]
+                    detalhes["ganhadores_principal"] = faixa1.get("numeroDeGanhadores", 0)
+                    detalhes["premio_principal"] = faixa1.get("valorPremio", 0.0)
+                if payload.get("numeroConcursoProximo"):
+                    detalhes["proximo_concurso"] = payload.get("numeroConcursoProximo")
+                if payload.get("dataProximoConcurso"):
+                    detalhes["data_proximo_sorteio"] = payload.get("dataProximoConcurso")
+                if payload.get("valorEstimadoProximoConcurso"):
+                    detalhes["valor_estimado_proximo"] = float(payload["valorEstimadoProximoConcurso"])
+    except (requests.RequestException, ValueError, TypeError):
+        pass
+
+    return detalhes
+
+
 def _normalizar_registro(item: dict[str, Any]) -> dict[str, Any] | None:
-    """Converte um registro bruto da API para o formato padrão interno."""
     concurso = item.get("concurso") or item.get("numero")
     data = item.get("data") or item.get("dataApuracao") or ""
     dezenas_raw = item.get("dezenas") or item.get("listaDezenas") or []
@@ -138,16 +216,9 @@ def buscar_resultados_api(
     timeout: int = 30,
     fallback_ultimos: int = 30,
 ) -> list[dict[str, Any]]:
-    """Consulta a API pública de resultados históricos das Loterias Caixa.
-
-    Tenta primeiro a API pública com histórico completo (loteriascaixa-api).
-    Em caso de indisponibilidade, recorre à API oficial da Caixa para os
-    últimos concursos.
-    """
     loteria = validar_loteria(loteria)
     headers = {"User-Agent": "loteria-inteligente/1.0"}
 
-    # 1. Tentativa principal: API pública com histórico completo
     try:
         url = API_HISTORICO_URL.format(loteria=loteria)
         resp = requests.get(url, headers=headers, timeout=timeout)
@@ -166,7 +237,6 @@ def buscar_resultados_api(
     except (requests.RequestException, ValueError):
         pass
 
-    # 2. Fallback: API oficial da Caixa (últimos N concursos)
     try:
         url_ultimo = API_CAIXA_OFICIAL_URL.format(loteria=loteria)
         resp = requests.get(url_ultimo, headers=headers, timeout=timeout)
@@ -188,135 +258,3 @@ def buscar_resultados_api(
 
         registros.sort(key=lambda r: r["concurso"])
         return registros
-    except (requests.RequestException, ValueError) as exc:
-        raise RuntimeError(
-            f"Não foi possível obter os resultados da loteria '{loteria}' nas APIs públicas."
-        ) from exc
-
-
-def caminho_cache(loteria: str, formato: str = "json", cache_dir: Path | None = None) -> Path:
-    """Retorna o caminho do arquivo de cache local para a loteria especificada."""
-    loteria = validar_loteria(loteria)
-    formato = formato.lower().lstrip(".")
-    if formato not in {"json", "csv"}:
-        raise ValueError("Formato de cache deve ser 'json' ou 'csv'.")
-    diretorio = cache_dir or CACHE_DIR
-    return diretorio / f"{loteria}.{formato}"
-
-
-def salvar_cache(
-    registros: list[dict[str, Any]],
-    loteria: str,
-    formato: str = "json",
-    cache_dir: Path | None = None,
-) -> Path:
-    """Salva os resultados históricos em cache local (.json ou .csv)."""
-    caminho = caminho_cache(loteria, formato=formato, cache_dir=cache_dir)
-    caminho.parent.mkdir(parents=True, exist_ok=True)
-
-    if formato == "json":
-        conteudo = {
-            "loteria": validar_loteria(loteria),
-            "atualizado_em": datetime.now().isoformat(timespec="seconds"),
-            "total_concursos": len(registros),
-            "resultados": registros,
-        }
-        caminho.write_text(json.dumps(conteudo, ensure_ascii=False, indent=2), encoding="utf-8")
-    else:
-        df = pd.DataFrame(registros)
-        df.to_csv(caminho, index=False, encoding="utf-8")
-
-    return caminho
-
-
-def ler_cache(
-    loteria: str,
-    formato: str = "json",
-    cache_dir: Path | None = None,
-) -> list[dict[str, Any]] | None:
-    """Lê os resultados do cache local, retornando None se o arquivo não existir."""
-    caminho = caminho_cache(loteria, formato=formato, cache_dir=cache_dir)
-    if not caminho.exists():
-        return None
-
-    if formato == "json":
-        conteudo = json.loads(caminho.read_text(encoding="utf-8"))
-        if isinstance(conteudo, dict) and "resultados" in conteudo:
-            return conteudo["resultados"]
-        if isinstance(conteudo, list):
-            return conteudo
-        return None
-
-    df = pd.read_csv(caminho)
-    registros: list[dict[str, Any]] = []
-    for _, row in df.iterrows():
-        dezenas = row["dezenas"]
-        if isinstance(dezenas, str):
-            dezenas = ast.literal_eval(dezenas)
-        registros.append(
-            {
-                "concurso": int(row["concurso"]),
-                "data": str(row["data"]),
-                "dezenas": [int(d) for d in dezenas],
-            }
-        )
-    return registros
-
-
-def obter_info_cache(
-    loteria: str,
-    formato: str = "json",
-    cache_dir: Path | None = None,
-) -> dict[str, Any]:
-    """Retorna metadados sobre o cache local de uma loteria."""
-    caminho = caminho_cache(loteria, formato=formato, cache_dir=cache_dir)
-    if not caminho.exists():
-        return {"existe": False, "caminho": str(caminho)}
-
-    modificado_em = datetime.fromtimestamp(caminho.stat().st_mtime).strftime("%d/%m/%Y %H:%M:%S")
-    info: dict[str, Any] = {
-        "existe": True,
-        "caminho": str(caminho),
-        "modificado_em": modificado_em,
-        "tamanho_kb": round(caminho.stat().st_size / 1024, 2),
-    }
-
-    if formato == "json":
-        try:
-            conteudo = json.loads(caminho.read_text(encoding="utf-8"))
-            if isinstance(conteudo, dict):
-                info["atualizado_em"] = conteudo.get("atualizado_em", modificado_em)
-                info["total_concursos"] = conteudo.get("total_concursos")
-        except (ValueError, OSError):
-            pass
-
-    return info
-
-
-def carregar_dados(
-    loteria: str,
-    atualizar: bool = False,
-    formato_cache: str = "json",
-    cache_dir: Path | None = None,
-) -> pd.DataFrame:
-    """Carrega os resultados históricos da loteria, usando cache local ou consultando a API.
-
-    Args:
-        loteria: Nome da loteria ('megasena' ou 'lotofacil').
-        atualizar: Se True, força nova consulta à API e sobrescreve o cache local.
-        formato_cache: Formato do arquivo de cache ('json' ou 'csv').
-        cache_dir: Diretório opcional para armazenar o cache.
-
-    Returns:
-        DataFrame com colunas ['concurso', 'data', 'dezenas'] ordenado por concurso.
-    """
-    loteria = validar_loteria(loteria)
-    registros = None if atualizar else ler_cache(loteria, formato=formato_cache, cache_dir=cache_dir)
-
-    if not registros:
-        registros = buscar_resultados_api(loteria)
-        salvar_cache(registros, loteria, formato=formato_cache, cache_dir=cache_dir)
-
-    df = pd.DataFrame(registros)
-    df = df.sort_values("concurso", ascending=True).reset_index(drop=True)
-    return df
