@@ -302,6 +302,38 @@ def main() -> None:
     # ------------------------------------------------------------------
     # ABA 1: GERADOR DE JOGOS + CUSTO + FILTROS + VOLANTE VISUAL + EXPORTAÇÃO
     # ------------------------------------------------------------------
+    detalhes_sorteio = carregar_detalhes_sorteio_cache(loteria, str(ultimo_oficial["data"]))
+    num_prox = detalhes_sorteio.get("proximo_concurso") or (int(ultimo_oficial["concurso"]) + 1)
+    data_prox = detalhes_sorteio.get("data_proximo_sorteio", "A definir")
+    prazo_aposta = detalhes_sorteio.get("prazo_aposta", cfg.get("prazo_aposta", "19h00 (horário de Brasília)"))
+    acumulou = detalhes_sorteio.get("acumulou")
+    ganhadores = detalhes_sorteio.get("ganhadores_principal")
+    premio_princ = detalhes_sorteio.get("premio_principal")
+    estimado_prox = detalhes_sorteio.get("valor_estimado_proximo")
+    if acumulou is True or ganhadores == 0:
+        status_resultado = "🔥 **ACUMULOU!** Nenhum acertador na faixa principal."
+    elif ganhadores is not None and ganhadores > 0:
+        val_txt = f" ({formatar_brl(float(premio_princ))} cada)" if premio_princ else ""
+        status_resultado = f"🏆 **{ganhadores} ganhador(es)** na faixa principal{val_txt}."
+    else:
+        status_resultado = "ℹ️ Resultado oficial conferido. Veja detalhes completos no portal da Caixa."
+    estimativa_txt = f" &bull; Prêmio estimado: **{formatar_brl(float(estimado_prox))}**" if estimado_prox and estimado_prox > 0 else ""
+    st.markdown(
+        f'<div class="sorteio-banner">'
+        f"<strong>Último sorteio ({cfg['nome']} #{int(ultimo_oficial['concurso'])} — {ultimo_oficial['data']}):</strong><br/>"
+        f"{renderizar_bolinhas(list(ultimo_oficial['dezenas']), loteria)}<br/><br/>"
+        f"{status_resultado}<br/>"
+        f"📅 <strong>Próximo sorteio (#{num_prox}):</strong> {data_prox}{estimativa_txt}<br/>"
+        f"⏰ <strong>Prazo para apostar:</strong> até as <strong>{prazo_aposta}</strong> do dia do sorteio."
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    st.link_button("🌐 Apostar / Conferir no Site Oficial da Caixa", url=LINK_OFICIAL_CAIXA, type="secondary")
+    st.write("")
+    aba_gerador, aba_graficos, aba_fechamentos, aba_conferidor, aba_boloes = st.tabs([
+        "🎯 Gerador de Jogos", "📊 Quentes & Atrasados", "🧮 Fechamentos", "✅ Conferidor", "🤝 Gestão de Bolões"
+    ])
+
     with aba_gerador:
         st.subheader(f"Gerar Apostas — {cfg['nome']}")
 
